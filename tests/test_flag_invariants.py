@@ -190,3 +190,21 @@ def test_doubtful_ratios_are_shown_but_not_scored(bedel):
     from ihale import flags as F
     s1, s2 = StoredRecord(id=1, record=recs[0]), StoredRecord(id=2, record=recs[1])
     assert F._ratio(recs[0], [s1]) is None and F._ratio(recs[1], [s2]) == 0.98
+
+
+def test_suffixed_ikns_of_one_tender_count_once_as_a_repeat_win():
+    # 2026/1800247-3, -4, -5: one tender, three contract notices, same idare and supplier -> one win, no flag
+    d = date(2026, 12, 1)
+    same = [rec(i, day=d, ikn=f"2026/1800247-{i}", bedel=10.0 * i) for i in (3, 4, 5)]
+    assert all("tekrarlayan_yuklenici" not in codes(a) for a in run(*same))
+    # with two other tenders of the pair: 3 distinct tenders -> flag, value 3 (not 5)
+    more = same + [rec(6, day=d, ikn="2026/1800300"), rec(7, day=d, ikn="2026/1800301-1")]
+    shown = {f["value"] for a in run(*more) for f in a.flags if f["code"] == "tekrarlayan_yuklenici"}
+    assert shown == {3}
+
+
+def test_distinct_base_ikns_still_count_separately():
+    d = date(2026, 12, 1)
+    recs = [rec(1, day=d, ikn="2026/1800247-1"), rec(2, day=d, ikn="2026/1800248-1"), rec(3, day=d, ikn="2026/1800249")]
+    shown = {f["value"] for a in run(*recs) for f in a.flags if f["code"] == "tekrarlayan_yuklenici"}
+    assert shown == {3}

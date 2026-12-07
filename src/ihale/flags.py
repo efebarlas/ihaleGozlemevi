@@ -6,6 +6,7 @@ Keys are recomputed from the raw names here (not read from the DB), so a normali
 from __future__ import annotations
 
 import bisect
+import re
 import math
 import statistics
 from dataclasses import dataclass, field, fields
@@ -195,6 +196,16 @@ def per_notice_estimate(r: Record, members: list[StoredRecord]) -> bool:
 def _bedel_members(r: Record, s: StoredRecord, members: list[StoredRecord]) -> list[StoredRecord]:
     """The notices whose bedel is set against r's estimate (see per_notice_estimate)."""
     return [s] if per_notice_estimate(r, members) else members
+
+
+_IKN_SUFFIX = re.compile(r"-\d+$")
+
+
+def base_ikn(ikn: str) -> str:
+    """İKN without a trailing "-<digits>": one tender's contracts can be published as
+    2026/1800247-1, -2, ... (one notice per contract, same tender date, idare, subject and bid counts). A repeat win
+    counts tenders, not notices, so these count once (M5-audit invariant; fix 2026-12-06)."""
+    return _IKN_SUFFIX.sub("", ikn)
 
 
 def _dedupe_key(s: StoredRecord) -> tuple:
@@ -526,7 +537,7 @@ def compute_flags_full(stored: list[StoredRecord]) -> tuple[dict[int, FlagResult
         if r.confident("ikn") and r.confident("idare") and r.confident("yuklenici"):
             ik, yk = normalize_key(r.idare), normalize_key(r.yuklenici)
             if ik and yk:
-                hist.setdefault((ik, yk), []).append((r.bulletin_date, r.ikn))
+                hist.setdefault((ik, yk), []).append((r.bulletin_date, base_ikn(r.ikn)))
     for v in hist.values():
         v.sort()
 

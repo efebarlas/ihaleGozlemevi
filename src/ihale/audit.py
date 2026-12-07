@@ -25,6 +25,11 @@ KALEM_MAX, KALEM_BIDS = 0.30, 4
 REPEAT_MIN, REPEAT_DAYS = 3, 365
 
 
+def _base(ikn: str) -> str:
+    """İKN without a trailing -<digits> (one tender's contracts published as 2026/1800247-1, -2, ...)."""
+    return re.sub(r"-\d+$", "", ikn)
+
+
 def money(row, base):
     k = row[f"{base}_kurus"]
     return None if k is None else (k, row[f"{base}_cur"])
@@ -174,7 +179,7 @@ def audit(recs: list[Rec]) -> dict:
             ik, yk = normalize_key(r.idare), normalize_key(r.yuk)
             if ik and yk:
                 lo = r.day - timedelta(days=REPEAT_DAYS)
-                exp_n = len({i for d, i in hist[(ik, yk)] if lo <= d <= r.day})
+                exp_n = len({_base(i) for d, i in hist[(ik, yk)] if lo <= d <= r.day})   # tenders, not notices
         fr = next((f for f in r.flags if f["code"] == "tekrarlayan_yuklenici"), None)
         if (exp_n is not None and exp_n >= REPEAT_MIN) != (fr is not None):
             out["tekrarlayan_flag"].append((r.id, f"expected {exp_n}"))
@@ -186,7 +191,7 @@ def audit(recs: list[Rec]) -> dict:
         stats["records"] += 1
         stats["flagged_or_scored"] += bool(shown)
     # ---- repeat inflation through suffixed İKNs (task 3): 2025/739147-6 style
-    base = lambda i: re.sub(r"-\d+$", "", i)
+    base = _base
     for r in recs:
         fr = next((f for f in r.flags if f["code"] == "tekrarlayan_yuklenici"), None)
         if fr is None:
@@ -195,7 +200,7 @@ def audit(recs: list[Rec]) -> dict:
         lo = r.day - timedelta(days=REPEAT_DAYS)
         ikns = {i for d, i in hist[(ik, yk)] if lo <= d <= r.day}
         bases = {base(i) for i in ikns}
-        if len(bases) < len(ikns):
+        if fr["value"] > len(bases):
             out["repeat_suffix_ikn"].append((r.id, f"{len(ikns)} İKNs but {len(bases)} base İKNs; shown {fr['value']}"))
     # lots in an İKN vs tender-level bid count (task 4)
     for ikn, ms in by_ikn.items():
