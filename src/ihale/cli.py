@@ -138,6 +138,12 @@ def cmd_deploy(args) -> int:
     return 0
 
 
+def cmd_ingest(args) -> int:
+    from . import ingest
+    with pipeline.file_logging():
+        return ingest.ingest(args.folder, deploy=not args.no_deploy)
+
+
 def cmd_audit(args) -> int:
     from . import audit
     n, text, res = audit.check(args.db or config.db_path())
@@ -256,6 +262,12 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--date", type=parse_day, help=day_help + " (default: the latest stored day)")
     g.add_argument("--all", action="store_true", help="every stored day")
     eo.set_defaults(func=cmd_export_open)
+
+    ig = sub.add_parser("ingest", help="parse bulletin files dropped into <data>/inbox (zip or PDF) and publish; "
+                                       "never contacts EKAP, works while BLOCKED")
+    ig.add_argument("folder", nargs="?", type=Path, default=None, help="inbox folder (default: <data>/inbox)")
+    ig.add_argument("--no-deploy", action="store_true", help="parse, flag, audit, export and build, but do not deploy")
+    ig.set_defaults(func=cmd_ingest)
 
     au = sub.add_parser("audit", help="independent flag checker on ihale.db (exit 8 on mismatches; read only)")
     au.add_argument("--db", type=Path, default=None, help="database to check (default: the data dir's ihale.db)")
