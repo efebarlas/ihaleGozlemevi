@@ -208,3 +208,55 @@ def test_distinct_base_ikns_still_count_separately():
     recs = [rec(1, day=d, ikn="2026/1800247-1"), rec(2, day=d, ikn="2026/1800248-1"), rec(3, day=d, ikn="2026/1800249")]
     shown = {f["value"] for a in run(*recs) for f in a.flags if f["code"] == "tekrarlayan_yuklenici"}
     assert shown == {3}
+
+
+# ---------------------------------------------------------------- 2026-12-06: impossible counts, YM conflicts, % floor
+def test_impossible_bid_counts_are_doubtful_and_give_no_single_bid_flag():
+    from ihale.flags import compute_flags_full
+    bad = rec(1, ikn="2026/90", toplam=1, gecerli=2)                       # geçerli > toplam: impossible
+    assert not bad.confident("toplam_teklif") and not bad.confident("gecerli_teklif")
+    others = [rec(i, ikn=f"2026/9{i}", toplam=1, gecerli=1, idare=f"İDARE {i}") for i in range(2, 8)]
+    res, rates = compute_flags_full([StoredRecord(id=i + 1, record=r) for i, r in enumerate([bad] + others)])
+    a = res[1]
+    assert not codes(a) & {"tek_teklif", "diger_teklifler_elendi"}
+    assert "tek_teklif" not in a.computable and "diger_teklifler_elendi" not in a.computable   # out of p
+    assert {"toplam_teklif", "gecerli_teklif"} <= {u for u in a.unreadable if isinstance(u, str)}
+    assert any(isinstance(u, dict) and u["field"] == "gecerli_teklif" and "kaynağı kontrol" in u["reason"]
+               for u in a.unreadable)
+    ok = rec(1, toplam=3, gecerli=3)
+    assert ok.confident("toplam_teklif") and ok.confident("gecerli_teklif")
+
+
+def test_same_contract_with_different_yms_makes_the_ikn_ratio_not_computable():
+    from ihale import flags as F
+    from ihale.flags import compute_flags_full
+    # 2025/1302325 shape: the same two contracts republished under other YMs
+    recs = [rec(1, day=date(2025, 11, 12), ikn="2025/13", yuklenici="A", bedel=11_950.0, maliyet=33_639.3),
+            rec(2, day=date(2025, 11, 12), ikn="2025/13", yuklenici="B", bedel=23_900.0, maliyet=33_639.3),
+            rec(3, day=date(2026, 3, 5), ikn="2025/13", yuklenici="A", bedel=11_950.0, maliyet=11_009.3),
+            rec(4, day=date(2026, 3, 5), ikn="2025/13", yuklenici="B", bedel=23_900.0, maliyet=22_630.0)]
+    stored = [StoredRecord(id=i + 1, record=r) for i, r in enumerate(recs)]
+    assert F.ym_conflict_ikns(stored) == {"2025/13"}
+    res, _ = compute_flags_full(stored)
+    for a in res.values():
+        assert a.indicators["bedel_orani"] is None and "bedel_orani" not in codes(a)
+        assert "bedel_orani" not in a.computable
+        assert any(isinstance(u, dict) and u["field"] == "yaklasik_maliyet" for u in a.unreadable)
+
+
+def test_different_yms_for_different_contracts_is_not_a_conflict():
+    from ihale import flags as F
+    lots = [rec(i, ikn="2026/95", yuklenici=f"F{i}", bedel=b, maliyet=m) for i, (b, m) in
+            enumerate([(17_500.0, 20_764.5), (16_300.0, 17_816.1)], 1)]
+    assert F.ym_conflict_ikns([StoredRecord(id=i + 1, record=r) for i, r in enumerate(lots)]) == set()
+    assert all(a.indicators["bedel_orani"] is not None for a in run(*lots))   # rule B per-notice ratio stays
+
+
+def test_checker_floors_the_shown_percent_like_the_flag():
+    # 98.999...% shows as %98 (floor), and the independent checker must agree
+    recs = [rec(1, ikn="2026/97", bedel=98.999, maliyet=100.0)]
+    for (d, t), rs in {(r.bulletin_date, r.bulletin_type): recs for r in recs}.items():
+        Store().replace_day(d, t, rs)
+    pipeline.flag_all()
+    out = audit_flags.audit(audit_flags.load(config.db_path()))["findings"]
+    assert not out.get("bedel_orani_text") and not out.get("bedel_orani_flag")

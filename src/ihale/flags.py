@@ -23,6 +23,9 @@ from .store import StoredRecord
 
 CURRENCY_MISMATCH = "para birimi farklı"
 ZERO_BEDEL = "sözleşme bedeli 0 yazılmış; oran hesaplanamaz"
+COUNTS_IMPOSSIBLE = "geçerli teklif sayısı toplam teklif sayısından büyük yazılmış; kaynağı kontrol edin"
+YM_CONFLICT = ("aynı sözleşme için ilanlarda farklı yaklaşık maliyet yazılmış; hangisinin geçerli olduğu "
+               "bilinmediğinden oran hesaplanamaz")
 # Item-based (kalem / kısmi teklif) result notices, published per supplier since ~Oct 2025: the notice prints the WHOLE
 # tender's yaklaşık maliyet (also as esas-kısım YM) while bedel is only this supplier's items, so bedel/YM cannot be
 # measured. Rule: esas-kısım YM absent or equal to YM, >= 4 bids, İKN-sum bedel/YM < 0.30 -> bedel_orani is not
@@ -214,6 +217,22 @@ def _dedupe_key(s: StoredRecord) -> tuple:
     return (r.ikn, normalize_key(r.yuklenici), b.kurus if b else None, b.currency if b else None)
 
 
+def ym_conflict_ikns(stored: list[StoredRecord]) -> set[str]:
+    """İKNs where notices of the same contract (İKN, yüklenici, bedel) print different confident YMs, e.g. across a
+    republication or a correction. Which estimate belongs to the contract is unknown, so the İKN's bedel ratio is
+    not computable (spec owner 2026-12-06)."""
+    seen: dict[tuple, tuple] = {}
+    bad: set[str] = set()
+    for s in stored:
+        r = s.record
+        if not (r.confident("ikn") and r.confident("yaklasik_maliyet")):
+            continue
+        ym = (r.yaklasik_maliyet.kurus, r.yaklasik_maliyet.currency)
+        if seen.setdefault(_dedupe_key(s), ym) != ym:
+            bad.add(r.ikn)
+    return bad
+
+
 def _low_confidence_fields(r: Record) -> set[str]:
     """Fields the parser attempted that are doubtful or failed. Known-empty (None at full confidence) is not."""
     out = set()
@@ -266,7 +285,7 @@ def _ratio(r: Record, members: list[StoredRecord], per_notice: bool = False) -> 
     return None if source_check(v) in ("typo", "large") else v
 
 
-def _tenders(stored: list[StoredRecord], groups: dict) -> dict[str, list[_Tender]]:
+def _tenders(stored: list[StoredRecord], groups: dict, conflict: set[str] | None = None) -> dict[str, list[_Tender]]:
     """Awards (distinct ikn; a record without a confident ikn is its own award) per sector, sorted by date.
 
     Only awards with a confident idare and a confident gecerli_teklif enter the rates. Kısmi lots of one ikn
@@ -286,7 +305,10 @@ def _tenders(stored: list[StoredRecord], groups: dict) -> dict[str, list[_Tender
         elen = ind.elenen_orani(r.toplam_teklif, r.gecerli_teklif) if counts_ok else None
         usul = ind.usul_group(r.idare, ind.usul_turu(r.ihale_usulu) if r.confident("ihale_usulu") else None, f"{r.title or ''} {r.konu or ''}")
         mem = list(groups[r.ikn].values()) if r.confident("ikn") else [s]
-        ratio = _ratio(r, _bedel_members(r, s, mem), per_notice_estimate(r, mem))
+        if conflict is None:
+            conflict = ym_conflict_ikns(stored)
+        ratio = (None if r.confident("ikn") and r.ikn in conflict
+                 else _ratio(r, _bedel_members(r, s, mem), per_notice_estimate(r, mem)))
         t = by_id.get(tid)
         if t is None:
             by_id[tid] = _Tender(r.bulletin_date, ik, peers.idare_turu(r.idare), peers.il_of(r.idare),
@@ -541,7 +563,8 @@ def compute_flags_full(stored: list[StoredRecord]) -> tuple[dict[int, FlagResult
     for v in hist.values():
         v.sort()
 
-    tenders = _tenders(stored, groups)
+    conflict = ym_conflict_ikns(stored)
+    tenders = _tenders(stored, groups, conflict)
     from . import dosyalar            # lazy: dosyalar imports flags
     usul_pay = dosyalar.usul_pay_for(stored)
     payi_idx = _PayiIndex(stored)
@@ -564,6 +587,8 @@ def compute_flags_full(stored: list[StoredRecord]) -> tuple[dict[int, FlagResult
             if not r.confident(name):
                 unread.add(name)
                 counts_ok = False
+        if r.counts_impossible():
+            reasons.append({"field": "gecerli_teklif", "reason": COUNTS_IMPOSSIBLE})
         if counts_ok:
             if r.toplam_teklif == 1:
                 res.flags.append({"code": "tek_teklif", "value": 1, "text": "Tek teklif verildi"})
@@ -584,7 +609,10 @@ def compute_flags_full(stored: list[StoredRecord]) -> tuple[dict[int, FlagResult
             unread.add(est[0])
             ok = False
         if ok:
-            if any(not m.record.confident("sozlesme_bedeli") for m in bm):
+            if r.confident("ikn") and r.ikn in conflict:
+                reasons.append({"field": "yaklasik_maliyet", "reason": YM_CONFLICT})
+                ok = False
+            elif any(not m.record.confident("sozlesme_bedeli") for m in bm):
                 unread.add("sozlesme_bedeli")
                 ok = False
             elif any(m.record.sozlesme_bedeli.currency != est[1].currency for m in bm):

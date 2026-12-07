@@ -53,6 +53,9 @@ class Rec:
         self.score = row["score"] or 0.0
 
     def ok(self, name):
+        if name in ("toplam_teklif", "gecerli_teklif") and self.toplam is not None and self.gecerli is not None \
+                and self.gecerli > self.toplam:
+            return False          # impossible pair: both counts doubtful (spec owner 2026-12-06)
         return getattr(self, {"yaklasik_maliyet": "ym", "esas_kisim_yaklasik_maliyet": "esas",
                               "sozlesme_bedeli": "bedel", "toplam_teklif": "toplam", "gecerli_teklif": "gecerli",
                               "yuklenici": "yuk"}.get(name, name)) is not None and self.conf.get(name, 0) >= CONFIDENT
@@ -95,6 +98,14 @@ def expected_ratio(r: Rec, by_ikn: dict) -> tuple[float | None, str, int]:
         members = list(seen.values())
     if any(not m.ok("sozlesme_bedeli") for m in members):
         return None, "bedel unread", len(members)
+    if r.ok("ikn"):
+        per_contract = defaultdict(set)
+        for m in by_ikn[r.ikn]:
+            if m.ok("yaklasik_maliyet"):
+                per_contract[(normalize_key(m.yuk), m.bedel[0] if m.bedel else None,
+                              m.bedel[1] if m.bedel else None)].add(m.ym)
+        if any(len(v) > 1 for v in per_contract.values()):
+            return None, "ym conflict", len(members)
     if any(m.bedel[1] != est[1] for m in members):
         return None, "currency", len(members)
     if any(m.bedel[0] <= 0 for m in members):
@@ -153,7 +164,7 @@ def audit(recs: list[Rec]) -> dict:
         if fl is not None and v is not None:
             p = pct_from_text(fl["text"])
             dec = len(re.search(r"\(%\d+,(\d+)\)", fl["text"]).group(1)) if v > 1 and "(%" in fl["text"] else 0
-            want = int(v * 100 * 10 ** dec + 1e-9) / 10 ** dec if v > 1 else int(round(v * 100, 6))
+            want = int(v * 100 * 10 ** dec + 1e-9) / 10 ** dec if v > 1 else int(v * 100 + 1e-9)   # floored
             if p is None or abs(p - want) > 1e-9:
                 out["bedel_orani_text"].append((r.id, f"text {fl['text']!r}, ratio {v:.4f}"))
             # typo (power of ten) or large (> 1.5): shown with a note, but no points
@@ -186,8 +197,8 @@ def audit(recs: list[Rec]) -> dict:
         elif fr is not None and (fr["value"] != exp_n or f"{exp_n} sözleşme" not in fr["text"]):
             out["tekrarlayan_number"].append((r.id, f"shown {fr['value']}, expected {exp_n}"))
         # ---- bid counts (task 4)
-        if counts and r.gecerli > r.toplam:
-            out["gecerli_gt_toplam"].append((r.id, f"toplam {r.toplam} geçerli {r.gecerli}"))
+        if r.toplam is not None and r.gecerli is not None and r.gecerli > r.toplam:   # doubtful by rule: info only
+            out["counts_impossible_doubtful"].append((r.id, f"toplam {r.toplam} geçerli {r.gecerli}"))
         stats["records"] += 1
         stats["flagged_or_scored"] += bool(shown)
     # ---- repeat inflation through suffixed İKNs (task 3): 2025/739147-6 style
@@ -218,7 +229,7 @@ def audit(recs: list[Rec]) -> dict:
 
 
 # findings that are lists for a human, never a mismatch (they never block the daily run)
-INFO_PREFIXES = ("outlier", "uniform_toplam", "tek_teklif_with")
+INFO_PREFIXES = ("outlier", "uniform_toplam", "tek_teklif_with", "counts_impossible")
 
 
 def mismatches(res: dict) -> dict:

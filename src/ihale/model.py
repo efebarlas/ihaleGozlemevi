@@ -9,6 +9,7 @@ from datetime import date
 
 # A field counts as "confident" (usable for flags) at or above this score.
 CONFIDENT = 0.9
+COUNT_FIELDS = ("toplam_teklif", "gecerli_teklif")
 
 # Core fields: SPEC §5 accuracy target applies to these.
 CORE_FIELDS = (
@@ -79,4 +80,13 @@ class Record:
     raw_fields: list[tuple[str, str, str]] = field(default_factory=list)
 
     def confident(self, name: str) -> bool:
-        return getattr(self, name) is not None and self.confidence.get(name, 0.0) >= CONFIDENT
+        if getattr(self, name) is None or self.confidence.get(name, 0.0) < CONFIDENT:
+            return False
+        if name in COUNT_FIELDS and self.counts_impossible():
+            return False       # an impossible pair is evidence of nothing (spec owner 2026-12-06)
+        return True
+
+    def counts_impossible(self) -> bool:
+        """geçerli teklif > toplam teklif as printed/parsed: both counts are then treated as not confident."""
+        t, g = self.toplam_teklif, self.gecerli_teklif
+        return t is not None and g is not None and g > t
