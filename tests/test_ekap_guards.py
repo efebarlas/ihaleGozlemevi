@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 
 import pytest
+from pathlib import Path
 
 from ihale import config, ekap, pipeline
 
@@ -168,3 +169,49 @@ def test_unexpected_evidence_failure_never_masks_the_error(data_dir, monkeypatch
     with pytest.raises(ekap.UnexpectedResponseError):
         c._classify(ekap._Response(200, {"Content-Type": "text/html"}, b"<html>bos</html>"), is_form_get=True)
     assert ekap.save_unexpected_response(data_dir, status=1, content_type="", body=b"", url="", reason="r") is None
+
+
+# ---------------------------------------------------------------- EKAP v2 (2026-12-03): security check -> hard stop
+SPA_SHELL = (b'<!doctype html><html><head><meta charset="utf-8"><title>EKAP</title><base href="/">'
+             b'<link rel="modulepreload" href="chunk-AAAA.js"><script src="polyfills-BBBB.js" type="module"></script>'
+             b'</head><body><div class="app-skeleton"></div><web-root></web-root></body></html>')
+
+
+def test_spa_shell_instead_of_form_is_a_block_not_a_form_change(data_dir):
+    with pytest.raises(ekap.BlockedError, match="app shell"):
+        ekap.classify_response(200, "text/html", SPA_SHELL, is_form_get=True)
+    c = client(BlockSess(200, SPA_SHELL, "text/html"))
+    with pytest.raises(ekap.BlockedError):
+        c.load_form()
+    assert list((data_dir / "logs" / "blocked-responses").glob("*.html"))          # evidence kept
+    assert not list((data_dir / "logs").glob("ekap-unexpected-*.html"))            # not filed as a form change
+
+
+@pytest.mark.parametrize("text", ["Kısa bir güvenlik kontrolü", "Devam etmek için güvenlik kontrolünü tamamlayın",
+                                  "https://ekapv2.kik.gov.tr/"])
+def test_security_check_text_is_a_block(text):
+    with pytest.raises(ekap.BlockedError):
+        ekap.classify_response(200, "text/html", f"<html><body>{text}</body></html>".encode("utf-8"), is_form_get=True)
+    with pytest.raises(ekap.BlockedError):          # also on a POST answer
+        ekap.classify_response(200, "text/html", f"<html><body>{text}</body></html>".encode("utf-8"))
+
+
+def test_ekapv2_cookie_or_redirect_header_is_a_block():
+    hdr = {"Set-Cookie": "TS01=abc; Path=/; Domain=.ekapv2.kik.gov.tr"}
+    with pytest.raises(ekap.BlockedError, match="EKAP v2"):
+        ekap.classify_response(200, "text/html", b"<html></html>", is_form_get=True, headers=hdr)
+    with pytest.raises(ekap.BlockedError):
+        ekap.classify_response(302, "text/html", b"", headers={"Location": "https://ekapv2.kik.gov.tr/"})
+
+
+def test_old_pages_linking_to_ekapv2_are_not_blocks():
+    # the real pre-2026-12-03 form and no-bulletin pages carry ekapv2 links in their menus
+    fx = Path(__file__).parent / "fixtures"
+    assert ekap.classify_response(200, "text/html", (fx / "bultenindirme_form.html").read_bytes(), is_form_get=True) == "form"
+    assert ekap.classify_response(200, "text/html", (fx / "no_bulletin_response.html").read_bytes()) == "no_bulletin"
+
+
+def test_old_form_page_still_classifies_as_form():
+    old = f'<html><form><select name="{ekap.TYPE_FIELD}"></select><input name="{ekap.DATE_FIELD}"></form></html>'
+    assert ekap.classify_response(200, "text/html", old.encode("utf-8"), is_form_get=True,
+                                  headers={"Set-Cookie": "ASP.NET_SessionId=x; path=/"}) == "form"

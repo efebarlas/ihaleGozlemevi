@@ -287,15 +287,27 @@ _BLOCK_PATTERNS = [
     r"captcha", r"cf-challenge", r"challenge-platform", r"just a moment",
     r"attention required", r"access denied", r"are you a robot", r"unusual traffic", r"erişim engellen",
     r"güvenlik doğrulama", r"robot olmad",
+    # EKAP v2 (2026-12-03): the bulletin page moved to ekapv2.kik.gov.tr behind "Kısa bir güvenlik kontrolü"
+    r"güvenlik kontrol",
 ]
+# The old ASP.NET pages already linked to ekapv2.kik.gov.tr in their menus, so "ekapv2" in a body is a block only when
+# the old form controls are gone; in a header (cookie domain, redirect) it is always one.
+_V2_BODY_PATTERNS = [r"ekapv2"]
+# A form GET that lands on a JavaScript app shell instead of the bulletin form: EKAP v2 renders its security check
+# client-side, so the shell itself carries no text marker. Treated as a block (SPEC §7), never as a form change.
+_SPA_SHELL_PATTERNS = [r"<web-root", r"<app-root", r"app-skeleton", r"rel=[\"']modulepreload", r"type=[\"']module[\"']"]
 _LOGIN_PATTERNS = [r"giriş yap", r"kullanıcı adı", r"login\.aspx", r"type=[\"']password"]
 # POST answers only; the form page itself contains client-side alert() strings, so they are not markers.
 _NO_BULLETIN_PATTERNS = [r"bülten bulunamad", r"bulten bulunamad", r"kayıt bulunamad", r"bülteni yayımlanmam[ıi]şt[ıi]r",
                          r"alert\s*\(['\"][^)]*(bulunamad|bulunmamakta|yayımlan)"]
 
 
-def classify_response(status: int, content_type: str, body: bytes, *, is_form_get: bool = False) -> str:
+def classify_response(status: int, content_type: str, body: bytes, *, is_form_get: bool = False,
+                      headers: dict | None = None) -> str:
     """Return 'zip', 'form', 'no_bulletin'; raise BlockedError / UnexpectedResponseError otherwise."""
+    hdr = " ".join(f"{k}: {v}" for k, v in (headers or {}).items()).lower()
+    if "ekapv2" in hdr:
+        raise BlockedError("EKAP v2 host in the response headers (security check since 2026-12-03). Stop and escalate.")
     if status in (403, 429):
         raise BlockedError(f"HTTP {status} from EKAP: blocked/rate limited. Stop and escalate.")
     if status in (401, 407, 511):
@@ -315,6 +327,10 @@ def classify_response(status: int, content_type: str, body: bytes, *, is_form_ge
             for pat in _LOGIN_PATTERNS:
                 if re.search(pat, low):
                     raise BlockedError(f"login wall marker ({pat!r}). Stop and escalate.")
+            for pat in _V2_BODY_PATTERNS + _SPA_SHELL_PATTERNS:
+                if re.search(pat, low):
+                    raise BlockedError(f"JavaScript app shell instead of the bulletin form ({pat!r}); EKAP v2 shows a "
+                                       "security check there. Stop and escalate.")
             raise UnexpectedResponseError("form page missing expected controls")
         return "form"
     # POST answer that is HTML: holiday alert, or form re-rendered without a file
@@ -325,6 +341,9 @@ def classify_response(status: int, content_type: str, body: bytes, *, is_form_ge
         for pat in _LOGIN_PATTERNS:
             if re.search(pat, low):
                 raise BlockedError(f"login wall marker ({pat!r}). Stop and escalate.")
+        for pat in _V2_BODY_PATTERNS + _SPA_SHELL_PATTERNS:
+            if re.search(pat, low):
+                raise BlockedError(f"EKAP v2 / JavaScript app shell in a POST answer ({pat!r}). Stop and escalate.")
     raise UnexpectedResponseError("POST returned HTML that is neither a zip nor a recognised no-bulletin notice")
 
 
@@ -485,7 +504,7 @@ class EkapClient:
     def _classify(self, r: _Response, type_: str | None = None, day: date | None = None, **kw) -> str:
         """classify_response, but a BlockedError first saves the offending response (never fails the stop)."""
         try:
-            return classify_response(r.status_code, r.headers.get("Content-Type", ""), r.content, **kw)
+            return classify_response(r.status_code, r.headers.get("Content-Type", ""), r.content, headers=r.headers, **kw)
         except BlockedError as e:
             save_blocked_response(self.limiter.state_file.parent, status=r.status_code,
                                   content_type=r.headers.get("Content-Type", ""), body=r.content, url=FORM_URL,
