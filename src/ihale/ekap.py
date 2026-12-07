@@ -388,6 +388,28 @@ def save_blocked_response(directory: Path, *, status: int, content_type: str, bo
         return None
 
 
+def save_unexpected_response(directory: Path, *, status: int, content_type: str, body: bytes, url: str,
+                             reason: str, headers: dict | None = None) -> Path | None:
+    """Keep an UnexpectedResponseError's response as `<directory>/logs/ekap-unexpected-<date>-<HHMMSS>.html` plus a
+    `.headers.txt` sidecar (status, reason, url, headers), so a changed page can be diagnosed without a new request.
+    NEVER raises: evidence is best effort and must not change how the error propagates."""
+    try:
+        out = Path(directory) / "logs"
+        out.mkdir(parents=True, exist_ok=True)
+        now = datetime.now(timezone.utc)
+        stem = f"ekap-unexpected-{now:%Y-%m-%d-%H%M%S}"
+        body_path = out / f"{stem}.html"
+        body_path.write_bytes(body[:MAX_EVIDENCE_BYTES])
+        lines = [f"saved_at_utc: {now.isoformat(timespec='seconds')}", f"reason: {reason}", f"status: {status}",
+                 f"content_type: {content_type}", f"url: {url}", f"body_bytes: {len(body)}",
+                 f"truncated: {len(body) > MAX_EVIDENCE_BYTES}", "", "headers:"]
+        lines += [f"  {k}: {str(v)[:300]}" for k, v in (headers or {}).items()]
+        (out / f"{stem}.headers.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return body_path
+    except Exception:  # noqa: BLE001
+        return None
+
+
 # ---------------------------------------------------------------- client
 @dataclass
 class _Response:
@@ -468,6 +490,11 @@ class EkapClient:
             save_blocked_response(self.limiter.state_file.parent, status=r.status_code,
                                   content_type=r.headers.get("Content-Type", ""), body=r.content, url=FORM_URL,
                                   type_=type_, day=day, reason=str(e), headers=r.headers)
+            raise
+        except UnexpectedResponseError as e:
+            save_unexpected_response(self.limiter.state_file.parent, status=r.status_code,
+                                     content_type=r.headers.get("Content-Type", ""), body=r.content, url=FORM_URL,
+                                     reason=str(e), headers=r.headers)
             raise
 
     def load_form(self) -> FormInfo:

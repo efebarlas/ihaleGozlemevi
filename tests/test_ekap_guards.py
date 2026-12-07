@@ -143,3 +143,28 @@ def test_evidence_failure_never_masks_the_stop(data_dir, monkeypatch):
         c._classify(ekap._Response(429, {}, b"x"))
     assert ekap.save_blocked_response(data_dir, status=1, content_type="", body=b"", url="", type_=None, day=None,
                                       reason="r") is None
+
+
+# ---------------------------------------------------------------- unexpected-response evidence (logs/ekap-unexpected-*)
+def test_unexpected_form_page_is_saved_with_headers_and_still_raises(data_dir):
+    body = "<html><body>Yeni tasarım, beklenen alanlar yok</body></html>".encode("utf-8")
+    c = client(BlockSess(200, body))
+    with pytest.raises(ekap.UnexpectedResponseError):
+        c.load_form()
+    logs = data_dir / "logs"
+    bodies = list(logs.glob("ekap-unexpected-*.html"))
+    heads = list(logs.glob("ekap-unexpected-*.headers.txt"))
+    assert len(bodies) == 1 and len(heads) == 1 and bodies[0].read_bytes() == body
+    meta = heads[0].read_text(encoding="utf-8")
+    assert "form page missing expected controls" in meta and "status: 200" in meta and "Content-Type: text/html" in meta
+    assert not list((logs / "blocked-responses").glob("*")) if (logs / "blocked-responses").exists() else True
+
+
+def test_unexpected_evidence_failure_never_masks_the_error(data_dir, monkeypatch):
+    def boom(self, *a, **k):
+        raise OSError("disk full")
+    monkeypatch.setattr(ekap.Path, "mkdir", boom)
+    c = client(BlockSess(200, b"<html>bos</html>"))
+    with pytest.raises(ekap.UnexpectedResponseError):
+        c._classify(ekap._Response(200, {"Content-Type": "text/html"}, b"<html>bos</html>"), is_form_get=True)
+    assert ekap.save_unexpected_response(data_dir, status=1, content_type="", body=b"", url="", reason="r") is None
